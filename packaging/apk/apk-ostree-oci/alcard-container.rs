@@ -17,9 +17,11 @@ fn pull(args: &[String]) -> anyhow::Result<()> {
     options.insert("low-speed-limit-bytes", 1u32);
     options.insert("low-speed-time-seconds", 20u32);
     match mode.as_str() {
-        "metadata" => {
+        "commit" | "metadata" => {
             options.insert("flags", ostree::RepoPullFlags::COMMIT_ONLY.bits() as i32);
-            options.insert("depth", -1i32);
+            if mode == "metadata" {
+                options.insert("depth", -1i32);
+            }
         }
         "database" | "solver-config" => {
             options.insert("disable-static-deltas", true);
@@ -71,7 +73,7 @@ fn pull(args: &[String]) -> anyhow::Result<()> {
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|s| s == "alcard-capabilities") {
-        println!("pull-progress bounded-pull-progress");
+        println!("pull-progress bounded-pull-progress commit-pull-progress");
         return Ok(());
     }
     if args.get(1).is_some_and(|s| s == "pull-progress") {
