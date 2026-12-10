@@ -13,6 +13,8 @@ The OCI recipe pins the bootc source archive by Git revision and SHA-512 and use
 
 The [compose fixture](tools/fixtures/ostree-compose.sh) and [Alpine KVM guest test](tools/test-apk-ostree-kvm.py) require a disposable Alpine environment and built executables. Distribution images, board boot tests, channel publication and signing keys are managed by the integration project.
 
+On a managed registry channel, `system-update --check` reads the manifest's `ostree.commit` annotation and verifies the signed commit, branch, target and upgrade ancestry against the history remote. The check defers image layers until installation. Local package requests can also require the release APK database, solver configuration and APK indexes. Images without the annotation retain the import-based check. Installing resolves the tag again and verifies the embedded commit. After a successful system update or channel switch, `system-update --reboot-ready` restarts into the prepared default through the same administrator authorization, without contacting the registry.
+
 When the daemon copies a registry image, its transaction reports compressed bytes written and the total bytes missing from the local OCI cache for a sized single-image manifest. A cached blob is excluded from the download total. Image indexes without a selected size still report the operation phase. Verification and import follow the download.
 
 ## Platform boot updates
