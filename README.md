@@ -12,3 +12,26 @@ In the prepared Alcard Alpine aarch64 builder, set `ALCARD_APK_OSTREE_SOURCE` to
 The OCI recipe pins the bootc source archive by Git revision and SHA-512 and uses its Cargo.lock. It verifies the Alcard entry point and the export-options patch before building. The Alcard code uses GPL-3.0-or-later. The upstream ostree-ext code and its export-option changes retain the upstream MIT or Apache-2.0 terms. The helper package includes LICENSE-MIT and LICENSE-APACHE.
 
 The [compose fixture](tools/fixtures/ostree-compose.sh) and [Alpine KVM guest test](tools/test-apk-ostree-kvm.py) require a disposable Alpine environment and built executables. Distribution images, board boot tests, channel publication and signing keys are managed by the integration project.
+
+## Platform boot updates
+
+The installed target descriptor at `/usr/lib/apk-ostree/target.json` can set
+`platform_boot_required` to true or false. False skips platform-specific
+work. True requires a packaged executable at
+`/usr/libexec/apk-ostree/platform-boot` before publishing a new default.
+With the field absent, existing installations discover the adapter as before.
+
+The adapter implements the following operations:
+
+- `applicable` returns 0 on supported hardware or 77 to skip it (for example in a VM).
+- `abi-version` prints `2`. Explicitly required adapters must support this ABI.
+- `prepare BASE DEPLOYMENT` receives the verified base commit and the checksum
+  of the selected deployment under the transaction lock. Preparation must be safe to retry.
+- `finish` runs on boot after repository synchronization, including after fallback.
+  The adapter owns its pending state and succeeds if it has nothing to finalize.
+- `status` returns the adapter's read-only JSON inventory through the authorized
+  `BootStatus` D-Bus method. With no applicable adapter the reply is `{"supported":false}`.
+
+Install the matching adapter and boot service together in a deployment. The platform
+hook covers additional boot components. Deployment menu and kernel-argument handling
+in this version still uses U-Boot's `uEnv.txt`.
