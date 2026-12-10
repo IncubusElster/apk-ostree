@@ -13,6 +13,8 @@ The OCI recipe pins the bootc source archive by Git revision and SHA-512 and use
 
 The [compose fixture](tools/fixtures/ostree-compose.sh) and [Alpine KVM guest test](tools/test-apk-ostree-kvm.py) require a disposable Alpine environment and built executables. Distribution images, board boot tests, channel publication and signing keys are managed by the integration project.
 
+When the daemon copies a registry image, its transaction reports compressed bytes written and the total bytes missing from the local OCI cache for a sized single-image manifest. A cached blob is excluded from the download total. Image indexes without a selected size still report the operation phase. Verification and import follow the download.
+
 ## Platform boot updates
 
 The installed target descriptor at `/usr/lib/apk-ostree/target.json` can set
