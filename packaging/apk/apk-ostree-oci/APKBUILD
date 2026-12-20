@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 pkgname=apk-ostree-oci
 pkgver=1.17.5
-pkgrel=0
+pkgrel=1
 pkgdesc="OSTree native container transport for apk-ostree"
 url="https://github.com/bootc-dev/bootc"
 arch="aarch64"
 license="GPL-3.0-or-later AND (MIT OR Apache-2.0)"
-depends="skopeo ostree umoci"
+depends="skopeo ostree umoci cosign>=3"
 makedepends="cargo rust git pkgconf build-base ostree-dev glib-dev openssl-dev zstd-dev zlib-dev fuse3-dev util-linux-dev linux-headers clang-dev"
 _commit=ddac66f78d36769b568cd46fd3fc90c0489508a9
 source="bootc-$_commit.tar.gz::https://codeload.github.com/bootc-dev/bootc/tar.gz/$_commit
