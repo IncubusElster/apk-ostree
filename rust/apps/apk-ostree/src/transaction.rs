@@ -764,7 +764,16 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
                 && update_channel.try_exists()?
                 && source.remote == "factory"
             {
-                derived = target.switch(&source, fs::read_to_string(update_channel)?.trim())?;
+                let transport = match fs::read_to_string("/usr/lib/apk-ostree/default-transport") {
+                    Ok(s) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => "oci".into(),
+                    Err(e) => return Err(e.into()),
+                };
+                derived = target.factory_source(
+                    &source,
+                    fs::read_to_string(update_channel)?.trim(),
+                    transport.trim(),
+                )?;
                 derived.as_str()
             } else {
                 old_origin.as_str()

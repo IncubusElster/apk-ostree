@@ -16,7 +16,58 @@ use std::{
     process::{Command, Stdio},
 };
 
-const KEY: &str = "/usr/lib/apk-ostree/cosign.pub";
+const TRUST: &str = "/usr/lib/apk-ostree";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    schema: u32,
+    epoch: u64,
+    active: Vec<String>,
+    history: Vec<String>,
+    revoked: Vec<String>,
+}
+
+// Policy and public keys are immutable files in the installed Ed25519-signed
+// OS. A registry response cannot add keys. Bind offline receipts to the full set.
+fn trust(dir: &Path, historical: bool) -> Result<(Vec<std::path::PathBuf>, String)> {
+    let file = dir.join("trust.json");
+    let raw = match fs::read(&file) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !file.is_symlink() => {
+            let key = dir.join("cosign.pub");
+            return Ok((vec![key.clone()], sha256(&fs::read(key)?)?));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let policy: Policy = serde_json::from_slice(&raw)?;
+    if policy.schema != 1
+        || policy.epoch == 0
+        || policy.active.len() + policy.history.len() > 8
+        || policy.revoked.iter().any(|v| !checksum(v))
+    {
+        return Err("invalid Cosign policy".into());
+    }
+    let mut keys = vec![];
+    let mut hashes = vec![];
+    for (i, name) in policy.active.iter().chain(&policy.history).enumerate() {
+        if !crate::transaction::component(name)
+            || !name.ends_with(".pub")
+            || !dir.join(name).symlink_metadata()?.is_file()
+        {
+            return Err("invalid trust key path".into());
+        }
+        let hash = sha256(&fs::read(dir.join(name))?)?;
+        if !policy.revoked.contains(&hash) && (i < policy.active.len() || historical) {
+            keys.push(dir.join(name));
+        }
+        hashes.push(hash);
+    }
+    if keys.is_empty() {
+        return Err("no trusted signing keys".into());
+    }
+    Ok((keys, sha256(&serde_json::to_vec(&(raw, hashes))?)?))
+}
 const CACHE: &str = "/var/cache/apk-ostree/oci";
 
 #[derive(Serialize, Deserialize, PartialEq, Debug)]
@@ -137,20 +188,32 @@ impl Manifest {
         let reference = &pinned["docker://".len()..];
         // A pinned distribution key is our trust root. No Fulcio, Rekor or
         // online key discovery is required on the device.
-        let verification = Command::new("/usr/bin/cosign")
-            .env("GOMAXPROCS", "1")
-            .env("GOMEMLIMIT", "48MiB")
-            .args(["verify", "--key", KEY, "--insecure-ignore-tlog", reference])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .output()?;
-        if !verification.status.success() {
-            let error = String::from_utf8_lossy(&verification.stderr);
-            return Err(format!(
-                "Cosign verification failed: {}",
-                error.lines().last().unwrap_or("unknown error")
-            )
-            .into());
+        let (keys, _) = trust(Path::new(TRUST), expected.is_some())?;
+        let mut failure = None;
+        for key in keys {
+            let verification = Command::new("/usr/bin/cosign")
+                .env("GOMAXPROCS", "1")
+                .env("GOMEMLIMIT", "48MiB")
+                .args(["verify", "--key"])
+                .arg(key)
+                .args(["--insecure-ignore-tlog", reference])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .output()?;
+            if verification.status.success() {
+                failure = None;
+                break;
+            }
+            failure = Some(
+                String::from_utf8_lossy(&verification.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or("unknown error")
+                    .to_owned(),
+            );
+        }
+        if let Some(error) = failure {
+            return Err(format!("Cosign verification failed: {error}").into());
         }
         let manifest = Self::parse(raw, digest, target, source)?;
         if expected.is_some_and(|r| r != &manifest.release) {
@@ -207,7 +270,7 @@ impl Manifest {
                 ..
             } = receipt;
             let raw = manifest.into_bytes();
-            if sha256(&fs::read(KEY)?)? != fingerprint || sha256(&raw)? != digest {
+            if trust(Path::new(TRUST), false)?.1 != fingerprint || sha256(&raw)? != digest {
                 return Err("cached OCI metadata or trust key changed".into());
             }
             {
@@ -403,7 +466,7 @@ impl Manifest {
             &Self::receipt(source, revision)?,
             &Receipt {
                 previous: Some(previous.clone()),
-                fingerprint: sha256(&fs::read(KEY)?)?,
+                fingerprint: trust(Path::new(TRUST), false)?.1,
                 digest: digest.into(),
                 manifest: std::str::from_utf8(&self.raw)?.into(),
                 binding,

@@ -136,6 +136,24 @@ impl Target {
             .map(|(n, _)| n.as_str())
     }
 
+    pub fn factory_source(
+        &self,
+        origin: &Source<'_>,
+        name: &str,
+        transport: &str,
+    ) -> Result<String> {
+        let full = self.switch(origin, name)?;
+        match transport {
+            "oci" => Ok(full),
+            "ostree" => Ok(full
+                .split_once('@')
+                .ok_or("missing channel image")?
+                .0
+                .into()),
+            _ => Err("invalid factory transport".into()),
+        }
+    }
+
     pub fn switch(&self, origin: &Source<'_>, name: &str) -> Result<String> {
         let legacy = origin.image.is_none()
             && (origin.remote == self.remote || origin.remote == "factory")
