@@ -180,7 +180,7 @@ pub fn automatic() -> Result<()> {
     } else {
         "--stage"
     };
-    if let Err(e) = transaction::run("upgrade", &[mode.into()]) {
+    if let Err(e) = transaction::run("system-update", &[mode.into()]) {
         if e.is::<transaction::Unchanged>() {
             return Ok(());
         }

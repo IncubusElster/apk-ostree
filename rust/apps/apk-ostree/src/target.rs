@@ -20,6 +20,8 @@ pub struct Target {
     /// None discovers a legacy adapter. New targets explicitly select their policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_boot_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_boot_abi: Option<u32>,
     pub recovery: String,
     pub key: String,
     pub history_url: String,
@@ -93,6 +95,36 @@ impl Target {
         Ok(target)
     }
 
+    // The descriptor and the APK architecture are files in the signed tree.
+    // A branch binding alone cannot establish hardware compatibility.
+    pub fn validate(&self, repo: &str, commit: &str) -> Result<()> {
+        let next =
+            from_commit(repo, commit)?.ok_or("incompatible release: no target descriptor")?;
+        let read = |path: &str| crate::backend::at(repo, &["cat", commit, path]);
+        if self.name != next.name
+            || self.os_id != next.os_id
+            || self.board != next.board
+            || self.stateroot != next.stateroot
+            || self.architecture != next.architecture
+            || self.boot != next.boot
+            || self.recovery != next.recovery
+            || (next.platform_boot_required == Some(true)
+                && self.platform_boot_required == Some(false))
+            || next
+                .platform_boot_abi
+                .is_some_and(|v| !(2..=3).contains(&v))
+            || crate::backend::at(
+                repo,
+                &["show", "--print-metadata-key=org.alcairn.target", commit],
+            )? != format!("'{}'", self.name)
+            || read("/usr/etc/apk/arch")? != self.architecture
+            || !os_matches(&read("/usr/lib/os-release")?, &self.os_id)
+        {
+            return Err("incompatible signed target, BSP, OS or boot policy".into());
+        }
+        Ok(())
+    }
+
     pub fn channel(&self, source: &Source<'_>) -> Option<&str> {
         self.channels
             .iter()
@@ -130,6 +162,13 @@ impl Target {
             .ok_or("channel unavailable for this target")?;
         Ok(format!("{}:{}@{}", self.remote, ch.branch, ch.image))
     }
+}
+
+pub fn validate_installed(commit: &str) -> Result<()> {
+    if let Some(device) = Target::installed()? {
+        device.validate(crate::backend::SYSTEM_REPO, commit)?;
+    }
+    Ok(())
 }
 
 pub fn query(args: &[String]) -> Result<()> {

@@ -12,7 +12,7 @@ use std::{
 pub const USAGE: &str = "apk-ostree upgrade|update [--preview|--download-only|--cache-only]
 apk-ostree deploy VERSION|CHECKSUM [--preview|--download-only|--cache-only]
 apk-ostree rebase REMOTE:BRANCH|alcard-base|alcard-console|alcard-shell [--preview|--download-only|--cache-only]
-apk-ostree system-update [--check|--releases|--reboot|--reboot-ready|--channel=dev|--channel=stable|--channel=MAJOR.MINOR]
+apk-ostree system-update [--check|--stage|--lock-finalization|--releases|--reboot|--reboot-ready|--channel=dev|--channel=stable|--channel=MAJOR.MINOR]
 apk-ostree rollback
 apk-ostree cleanup
 apk-ostree upgrade|deploy VERSION|rebase REMOTE:BRANCH --stage|--lock-finalization
@@ -20,6 +20,17 @@ apk-ostree finalize-deployment
 apk-ostree cancel";
 
 pub fn lock() -> Result<File> {
+    let guard = acquire()?;
+    recover()?;
+    Ok(guard)
+}
+
+fn recover() -> Result<()> {
+    crate::system_update::recover()?;
+    crate::prepared::reconcile()
+}
+
+fn acquire() -> Result<File> {
     // SAFETY: geteuid has no arguments or memory preconditions.
     if unsafe { libc::geteuid() } != 0 {
         return Err("administrator privileges required (use doas)".into());
@@ -49,8 +60,6 @@ pub fn lock() -> Result<File> {
             return Err("refusing mutation outside the running stateroot".into());
         }
     }
-    crate::system_update::recover()?;
-    crate::prepared::reconcile()?;
     Ok(guard)
 }
 
@@ -538,11 +547,13 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         && channel.is_none()
         && !args.is_empty()
         && !releases
+        && args != ["--stage"]
+        && args != ["--lock-finalization"]
         && args != ["--check"]
         && args != ["--reboot"]
     {
         return Err(
-            "expected system-update [--check|--releases|--reboot|--reboot-ready|--channel=CHANNEL]"
+            "expected system-update [--check|--stage|--lock-finalization|--releases|--reboot|--reboot-ready|--channel=CHANNEL]"
                 .into(),
         );
     }
@@ -582,7 +593,15 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         println!("Requested transaction cancellation");
         return Ok(());
     }
-    let _lock = lock()?;
+    let _lock = acquire()?;
+    let emergency = match recover() {
+        Ok(()) => false,
+        Err(e) if command == "rollback" && args.is_empty() => {
+            eprintln!("Emergency rollback, recovery required: {e}. Keeping journals and all deployments. Check platform trial before reboot.");
+            true
+        }
+        Err(e) => return Err(format!("recovery required: {e}").into()),
+    };
     let status = read_status()?;
     let default = status
         .deployments
@@ -629,7 +648,8 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
-    if command != "cleanup"
+    if !emergency
+        && command != "cleanup"
         && crate::prepared::load()?.is_some()
         && !mode.preview
         && !mode.download
@@ -650,7 +670,12 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         } else {
             booted
         };
-        crate::boot::rollback(target)?;
+        if emergency {
+            crate::system_update::emergency()?;
+            crate::boot::select_reserve(target)?;
+        } else {
+            crate::boot::rollback(target)?;
+        }
         println!("Next boot: {}", target.checksum);
         if !args.is_empty() {
             reboot()?;
@@ -849,6 +874,21 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
     } else {
         resolve(&source, refspec, revision, &mode)?
     };
+    if let Some(device) = descriptor.as_ref() {
+        if source.image.is_none() && !mode.cached && (mode.preview || mode.check) {
+            repo(&[
+                "pull",
+                "--disable-static-deltas",
+                "--network-retries=0",
+                "--subpath=/usr/lib/apk-ostree/target.json",
+                "--subpath=/usr/lib/os-release",
+                "--subpath=/usr/etc/apk/arch",
+                source.remote,
+                &target,
+            ])?;
+        }
+        device.validate(crate::backend::SYSTEM_REPO, &target)?;
+    }
     if mode.forbid_older {
         let date = |rev: &str| -> Result<String> {
             repo(&["show", rev])?
@@ -951,7 +991,7 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         if mode.unchanged_exit || (mode.preview && matches!(command, "upgrade" | "update")) {
             return Err(Unchanged.into());
         }
-        if system && !mode.preview {
+        if system && !mode.preview && !mode.stage && !mode.download {
             crate::system_update::apply(
                 default,
                 &default.checksum,
@@ -978,16 +1018,20 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
     }
     let commit = updated.resolve_packages(&target, &release, mode.cached)?;
     if mode.stage {
-        crate::prepared::stage(&commit, &release, refspec, default, mode.locked)?;
+        crate::prepared::stage_with_args(
+            &commit,
+            &release,
+            refspec,
+            default,
+            mode.locked,
+            None,
+            Some(target.clone()),
+        )?;
         println!("Prepared {release} {commit}");
     } else {
-        if system {
-            crate::system_update::apply(default, &commit, &target, refspec, || {
-                publish(&commit, &release, refspec)
-            })?;
-        } else {
-            publish(&commit, &release, refspec)?;
-        }
+        crate::system_update::apply(default, &commit, &target, refspec, || {
+            publish(&commit, &release, refspec)
+        })?;
         println!("Next boot: {release} {commit}");
     }
     if command == "rebase" && refspec != old_origin {

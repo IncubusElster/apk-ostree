@@ -13,6 +13,8 @@ pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available: Option<crate::automation::Update>,
     pub reboot_required: bool,
+    pub recovery_required: bool,
+    pub recovery_diagnostics: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transaction: Option<serde_json::Value>,
     pub deployments: Vec<Deployment>,
@@ -141,6 +143,7 @@ impl Status {
         self.state = match self.boot_mode {
             "ostree" => match crate::active::running() {
                 Ok(true) => "busy",
+                Ok(false) if self.recovery_required => "recovery-required",
                 Ok(false) => "idle",
                 Err(_) => "unknown",
             },
@@ -159,6 +162,9 @@ impl Status {
 
     pub fn print(&self, out: &mut impl Write) -> std::io::Result<()> {
         writeln!(out, "State: {}", self.state)?;
+        for message in &self.recovery_diagnostics {
+            writeln!(out, "Recovery required: {message}")?;
+        }
         if self.boot_mode == "ostree" {
             let live = crate::live::status();
             if live["reset_required"] == true {
@@ -299,6 +305,8 @@ pub fn read_status() -> Result<Status> {
             state: "unknown",
             boot_mode: "conventional",
             prepared: None,
+            recovery_required: false,
+            recovery_diagnostics: Vec::new(),
             available: None,
             reboot_required: false,
             transaction: None,
@@ -314,7 +322,16 @@ pub fn read_status() -> Result<Status> {
             None
         });
     }
-    status.prepared = crate::prepared::load()?;
+    match crate::prepared::load() {
+        Ok(p) => status.prepared = p,
+        Err(e) => status
+            .recovery_diagnostics
+            .push(format!("prepared.json: {e}")),
+    }
+    if let Some(message) = crate::system_update::diagnostic() {
+        status.recovery_diagnostics.push(message);
+    }
+    status.recovery_required = !status.recovery_diagnostics.is_empty();
     status.reboot_required |=
         !crate::cli::offline() && status.prepared.as_ref().is_some_and(|p| !p.locked);
     Ok(status)
@@ -391,6 +408,8 @@ fn from_inventory(root: &Path, mut inventory: Inventory) -> Result<Status> {
             "ostree"
         },
         prepared: None,
+        recovery_required: false,
+        recovery_diagnostics: Vec::new(),
         available: None,
         deployments: inventory.deployments,
     })
