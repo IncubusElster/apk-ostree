@@ -11,9 +11,25 @@ pub const USAGE: &str = "apk-ostree db list|version|advisories [REV] [--json]\na
 
 const CACHE: &str = "/var/cache/apk-ostree/apk";
 
+static TRANSACTION_CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub fn transaction_cache() -> Option<&'static str> {
+    TRANSACTION_CACHE.get().map(String::as_str)
+}
+
+pub fn select_cache(path: &std::path::Path) -> Result<()> {
+    if path.canonicalize()? != path || !path.is_dir() {
+        return Err("missing or redirected transaction cache".into());
+    }
+    TRANSACTION_CACHE
+        .set(path.to_str().ok_or("invalid cache path")?.to_owned())
+        .map_err(|_| "package cache already selected".into())
+}
+
 pub fn package_cache() -> Result<&'static str> {
-    std::fs::create_dir_all(CACHE)?;
-    Ok(CACHE)
+    let cache = transaction_cache().unwrap_or(CACHE);
+    std::fs::create_dir_all(cache)?;
+    Ok(cache)
 }
 
 pub fn inventory(commit: &str) -> Result<BTreeMap<String, String>> {

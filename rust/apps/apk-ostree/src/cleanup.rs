@@ -100,7 +100,17 @@ pub fn run(args: &[&str]) -> Result<()> {
             "--repomd" | "-m" => {
                 let cache = Path::new("/var/cache/apk-ostree/apk");
                 if cache.try_exists()? {
-                    fs::remove_dir_all(cache)?;
+                    for entry in fs::read_dir(cache)? {
+                        let entry = entry?;
+                        if entry.file_type()?.is_file()
+                            && entry
+                                .file_name()
+                                .as_encoded_bytes()
+                                .starts_with(b"APKINDEX.")
+                        {
+                            fs::remove_file(entry.path())?;
+                        }
+                    }
                 }
                 None
             }
@@ -115,6 +125,10 @@ pub fn run(args: &[&str]) -> Result<()> {
 
     let mut bases = BTreeSet::new();
     let mut files = BTreeSet::new();
+    files.extend(crate::oci::registry::collect(
+        Path::new("/var/cache/apk-ostree/oci"),
+        None,
+    )?);
     for d in status.deployments.iter() {
         let state = Requests::load(d)?;
         bases.insert(state.base().to_owned());
@@ -130,13 +144,14 @@ pub fn run(args: &[&str]) -> Result<()> {
             if !reference.starts_with(&format!("{prefix}/")) {
                 continue;
             }
-            if prefix == "apk-ostree/downloads"
-                && (args.contains(&"--base") || args.contains(&"-b"))
-            {
-                repo(&["refs", "--delete", reference])?;
-            } else if repo(&["ls", "-R", reference, "/usr/lib"])?
+            // Legacy download refs have no stateroot field. Never guess
+            // ownership. Limit enumeration to the two relevant directories.
+            if repo(&["ls", reference, "/usr/lib"])?
                 .lines()
-                .any(|l| l.ends_with(" /usr/lib/apk-ostree/requests.json"))
+                .any(|l| l.ends_with(" /usr/lib/apk-ostree"))
+                && repo(&["ls", reference, "/usr/lib/apk-ostree"])?
+                    .lines()
+                    .any(|l| l.ends_with(" /usr/lib/apk-ostree/requests.json"))
             {
                 let raw = repo(&["cat", reference, crate::layer::MANIFEST])?;
                 let saved: Requests = serde_json::from_str(&raw)?;
@@ -178,7 +193,6 @@ pub fn run(args: &[&str]) -> Result<()> {
             }
         }
     }
-    crate::oci::registry::collect(Path::new("/var/cache/apk-ostree/oci"), None)?;
     ostree(&["admin", "cleanup"])?;
     Ok(())
 }

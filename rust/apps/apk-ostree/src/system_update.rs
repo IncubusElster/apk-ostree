@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 const JOURNAL: &str = "/var/lib/apk-ostree/system-update.json";
 
-#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, PartialEq, Debug, Clone)]
 struct Ready {
     deployment: Identity,
     platform: Option<serde_json::Value>,
@@ -99,7 +99,7 @@ pub fn recover() -> Result<()> {
     {
         return Err("unexpected boot order during update recovery".into());
     }
-    let mut ready = intent.prepared.unwrap();
+    let mut ready = intent.prepared.as_ref().unwrap().clone();
     if ready.deployment != now {
         if ready.deployment != intent.previous {
             return Err("deployment serial changed during recovery".into());
@@ -107,12 +107,23 @@ pub fn recover() -> Result<()> {
         ready.deployment = now;
     }
     // /run is cleared on reboot. Never recreate readiness for an already booted OS.
-    if !deployment::read_status()?
+    let status = deployment::read_status()?;
+    if !status
         .deployments
         .iter()
         .any(|d| d.booted && d.identity() == ready.deployment)
-        && ready.platform == state(adapter()?)?
     {
+        if ready.platform != state(adapter()?)? {
+            if ready.deployment != intent.previous {
+                let previous = status
+                    .deployments
+                    .iter()
+                    .find(|d| d.identity() == intent.previous)
+                    .ok_or("cannot recover previous deployment")?;
+                crate::boot::rollback(previous)?;
+            }
+            return abort(&intent);
+        }
         write_state(Path::new(READY), &ready)?;
     }
     remove_state(Path::new(JOURNAL))

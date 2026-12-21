@@ -389,7 +389,13 @@ impl Requests {
         manifest.base = base.to_owned();
         fs::write(
             work.path().join("request"),
-            serde_json::to_vec(&(manifest, release, cached, self.force_replacefiles))?,
+            serde_json::to_vec(&(
+                manifest,
+                release,
+                cached,
+                self.force_replacefiles,
+                crate::db::transaction_cache(),
+            ))?,
         )?;
         let status = Command::new("/usr/bin/bwrap")
             .args([
@@ -546,10 +552,18 @@ pub fn checkout_worker(path: &Path) -> Result<()> {
     if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
         return Err("unsafe composition workspace".into());
     }
-    let (mut requests, release, cached, overwrite): (Requests, String, bool, bool) =
-        serde_json::from_slice(&fs::read(path.join("request"))?)?;
+    let (mut requests, release, cached, overwrite, cache): (
+        Requests,
+        String,
+        bool,
+        bool,
+        Option<String>,
+    ) = serde_json::from_slice(&fs::read(path.join("request"))?)?;
     if !checksum(&requests.base) || !crate::transaction::component(&release) {
         return Err("invalid package composition request".into());
+    }
+    if let Some(ref path) = cache {
+        crate::db::select_cache(Path::new(path))?;
     }
     requests.force_replacefiles = overwrite;
     requests.validate()?;

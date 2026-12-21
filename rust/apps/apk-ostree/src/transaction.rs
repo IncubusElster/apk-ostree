@@ -899,6 +899,9 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
             }
         }
     }
+    if mode.download && downloaded.is_some() && layered {
+        crate::oci::registry::Manifest::isolate_packages()?;
+    }
     let plan = if inspect && (layered || !mode.check) {
         updated.plan(&target, &default.checksum, mode.cached, mode.download)?
     } else {
@@ -914,6 +917,7 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
                 &plan,
                 crate::automation::config()?.recommends,
             ),
+            &updated,
             mode.cached,
         )?;
     }

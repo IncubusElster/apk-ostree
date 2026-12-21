@@ -328,6 +328,18 @@ def grub_test(binary, output):
     shutil.copyfile(src / "packaging/apk/apk-ostree" / activation.name, activation)
     vendor = tree / "usr/etc"
     (vendor / "apk/repositories").write_text("")
+    key = work / "fixture.rsa"
+    run("openssl", "genrsa", "-out", key, "2048")
+    run("openssl", "rsa", "-in", key, "-pubout", "-out", vendor / "apk/keys/fixture.rsa.pub")
+    defaults = work / "seed/var/lib/guest"
+    defaults.mkdir(parents=True)
+    for version in ("1", "2"):
+        (defaults / "config").write_text(version)
+        (defaults / version).touch()
+        run("apk", "mkpkg", "--sign-key", key, "--files", work / "seed",
+            "-I", "name:guest-seed", "-I", f"version:{version}-r0", "-I", "arch:x86_64",
+            "-o", work / f"seed{version}.apk")
+    key.unlink()
     (vendor / "alcard-boot-test").write_text("""#!/bin/sh
 set -eux
 trap 'sync; poweroff -f' EXIT
@@ -360,7 +372,28 @@ case "$n" in
         apk-ostree cleanup --pending
         apk info --exists oniguruma
         apk-ostree apply-live --reset
-        if apk info --exists oniguruma; then exit 1; fi ;;
+        if apk info --exists oniguruma; then exit 1; fi
+        apk-ostree install /var/seed1.apk
+        test ! -e /var/lib/guest/config ;;
+    3)
+        apk-ostree sync-boot-repos
+        test "$(cat /var/lib/guest/config)" = 1
+        echo mine >/var/lib/guest/config
+        apk-ostree install /var/seed2.apk ;;
+    4)
+        apk-ostree sync-boot-repos
+        test -f /var/lib/guest/2
+        test "$(cat /var/lib/guest/config)" = mine
+        apk-ostree uninstall guest-seed ;;
+    5)
+        apk-ostree sync-boot-repos
+        if apk info --exists guest-seed; then exit 1; fi
+        test "$(cat /var/lib/guest/config)" = mine
+        apk-ostree rollback ;;
+    6)
+        apk-ostree sync-boot-repos
+        apk info --exists guest-seed
+        test "$(cat /var/lib/guest/config)" = mine ;;
 
     *) exit 1 ;;
 esac
@@ -389,6 +422,8 @@ echo "GRUB_TEST_OK $n"
     run("apk", "fetch", "-o", shared, "oniguruma")
     archive, = shared.glob("oniguruma-*.apk")
     archive.rename(shared / "test.apk")
+    for seed in work.glob("seed*.apk"):
+        seed.rename(shared / seed.name)
     (shared / "grub.cfg").write_text(re.sub(r"^(linux|initrd)(16)? /ostree/", r"\1 /boot/ostree/", menu, flags=re.M))
     iso = work / "iso/boot/grub"
     iso.mkdir(parents=True)
@@ -405,7 +440,7 @@ source /ostree/deploy/alcard/var/grub.cfg
     disk = work / "root.img"
     run("truncate", "-s", "3G", disk)
     run("mkfs.ext4", "-q", "-F", "-d", root, disk)
-    for n in range(3):
+    for n in range(7):
         log = work / f"boot-{n}.log"
         with log.open("w") as stream:
             run("qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "2", "-m", "1024",
