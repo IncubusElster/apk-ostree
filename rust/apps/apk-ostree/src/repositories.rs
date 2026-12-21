@@ -122,7 +122,11 @@ fn managed_for_release(config: &str, release: &str) -> String {
     }
     let mut result = String::with_capacity(config.len());
     for line in config.split_inclusive('\n') {
-        let content = line.split('#').next().unwrap_or("").trim();
+        let Some(parsed) = entry(line, 0) else {
+            result.push_str(line);
+            continue;
+        };
+        let content = parsed.repository.split('#').next().unwrap_or("").trim();
         let url = content.split_whitespace().last().unwrap_or("");
         let replacement = [
             (

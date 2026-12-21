@@ -31,6 +31,8 @@ pub struct Manifest {
     pub release: Release,
     history: Vec<Release>,
     raw: Vec<u8>,
+    binding: Option<String>,
+    pages: Vec<String>,
 }
 
 impl Manifest {
@@ -79,6 +81,8 @@ impl Manifest {
             release,
             history,
             raw,
+            binding: None,
+            pages: Vec::new(),
         })
     }
 
@@ -132,26 +136,81 @@ impl Manifest {
         Ok(manifest)
     }
 
+    fn extend(&mut self, page: Self) -> Result<()> {
+        if self.history.last() != Some(&page.release) || page.history.is_empty() {
+            return Err("broken signed history boundary".into());
+        }
+        let seen: HashSet<_> = self
+            .history
+            .iter()
+            .map(|r| &r.commit)
+            .chain([&self.release.commit])
+            .collect();
+        if page.history.iter().any(|item| seen.contains(&item.commit)) {
+            return Err("cyclic signed registry history".into());
+        }
+        self.pages.push(String::from_utf8(page.raw)?);
+        self.history.extend(page.history);
+        Ok(())
+    }
+
     pub fn resolve(
         target: &Target,
         source: &Source<'_>,
         revision: Option<&str>,
         cached: bool,
+        ancestor: Option<&str>,
+        list: bool,
     ) -> Result<Self> {
         target
             .channel(source)
             .ok_or("OCI source does not match installed target")?;
-        let head = if cached {
-            let (fingerprint, digest, manifest): (String, String, String) =
-                serde_json::from_slice(&fs::read(Self::receipt(source)?)?)?;
+        let mut head = if cached {
+            let (fingerprint, digest, manifest, binding, pages): (
+                String,
+                String,
+                String,
+                String,
+                Vec<String>,
+            ) = serde_json::from_slice(&fs::read(Self::receipt(source, revision)?)?)?;
             let raw = manifest.into_bytes();
             if sha256(&fs::read(KEY)?)? != fingerprint || sha256(&raw)? != digest {
                 return Err("cached OCI metadata or trust key changed".into());
             }
-            Self::parse(raw, digest, target, source)?
+            {
+                let mut head = Self::parse(raw, digest, target, source)?;
+                for raw in pages {
+                    let digest = sha256(raw.as_bytes())?;
+                    head.extend(Self::parse(raw.into_bytes(), digest, target, source)?)?;
+                }
+                head.binding = Some(binding);
+                head
+            }
         } else {
             Self::fetch(target, source, None)?
         };
+        // Each full page ends at a signed, digest-addressed ancestor.
+        // A normal check stops as soon as the running base is found.
+        let mut count = head.history.len();
+        while !cached && count >= 64 && head.history.last().is_some_and(|r| r.digest.is_some()) {
+            if !list
+                && std::iter::once(&head.release)
+                    .chain(&head.history)
+                    .any(|r| {
+                        revision.map_or(ancestor.is_none_or(|a| r.commit == a), |rev| {
+                            r.commit == rev || r.version == rev
+                        })
+                    })
+            {
+                break;
+            }
+            let next = Self::fetch(target, source, head.history.last())?;
+            count = next.history.len();
+            if count == 0 {
+                break;
+            }
+            head.extend(next)?;
+        }
         let Some(rev) = revision else { return Ok(head) };
         if rev == head.release.commit || rev == head.release.version {
             return Ok(head);
@@ -167,10 +226,14 @@ impl Manifest {
         Self::fetch(target, source, Some(item))
     }
 
-    fn receipt(source: &Source<'_>) -> Result<std::path::PathBuf> {
+    fn receipt(source: &Source<'_>, revision: Option<&str>) -> Result<std::path::PathBuf> {
         Ok(Path::new(CACHE).join(format!(
             "{}.cosign",
-            cache_ref(source)?.rsplit('/').next().unwrap()
+            sha256(&serde_json::to_vec(&(
+                crate::cli::stateroot(),
+                cache_ref(source)?,
+                revision
+            ))?)?
         )))
     }
 
@@ -234,21 +297,81 @@ impl Manifest {
                 return Err("embedded parent differs from signed OCI history".into());
             }
         }
-        if !cached {
-            let file = tempfile::NamedTempFile::new_in(cache)?;
-            serde_json::to_writer(
-                &file,
-                &(
-                    sha256(&fs::read(KEY)?)?,
-                    digest,
-                    std::str::from_utf8(&self.raw)?,
-                ),
-            )?;
-            file.as_file().sync_all()?;
-            file.persist(Self::receipt(source)?)?;
-        }
         Ok(())
     }
+
+    // The only mutable pointer is this receipt. An import by itself is
+    // never a candidate for offline activation.
+    pub fn seal(
+        &self,
+        source: &Source<'_>,
+        revision: Option<&str>,
+        inputs: impl Serialize,
+        cached: bool,
+    ) -> Result<()> {
+        let binding = sha256(&serde_json::to_vec(&inputs)?)?;
+        if cached {
+            if self.binding.as_ref() != Some(&binding) {
+                return Err("cached transaction inputs or APK plan changed".into());
+            }
+            return Ok(());
+        }
+        let digest = self.release.digest.as_deref().ok_or("missing OCI digest")?;
+        crate::system_update::write_state(
+            &Self::receipt(source, revision)?,
+            &(
+                sha256(&fs::read(KEY)?)?,
+                digest,
+                std::str::from_utf8(&self.raw)?,
+                binding,
+                &self.pages,
+            ),
+        )
+    }
+}
+
+// The compressed transfer cache is disposable. Booted, rollback, live and
+// prepared trees have their own independent OSTree pins. Only an outstanding
+// download also needs the digest ref. Do not prune any other stateroot's pins.
+pub fn collect(cache: &Path, incoming: Option<&str>) -> Result<()> {
+    if !cache.is_dir() {
+        return Ok(());
+    }
+    let mut retained = HashSet::new();
+    for e in fs::read_dir(cache)? {
+        let path = e?.path();
+        if path.extension().is_some_and(|s| s == "cosign") {
+            let data: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
+            retained.insert(
+                data[1]
+                    .as_str()
+                    .filter(|d| checksum(d))
+                    .ok_or("invalid OCI receipt")?
+                    .to_owned(),
+            );
+        }
+    }
+    if let Some(d) = incoming {
+        retained.insert(d.to_owned());
+    }
+    let prefix = format!("apk-ostree/oci/{}/", crate::cli::stateroot());
+    for line in repo(&["refs", "--list", prefix.trim_end_matches("/")])?.lines() {
+        if let Some(digest) = line.strip_prefix(&prefix) {
+            if checksum(digest) && !retained.contains(digest) {
+                repo(&["refs", "--delete", line])?;
+            }
+        }
+    }
+    for e in fs::read_dir(cache)? {
+        let e = e?;
+        let name = e.file_name();
+        let Some(d) = name.to_str() else { continue };
+        if checksum(d) && e.file_type()?.is_dir() && !retained.contains(d) {
+            fs::remove_dir_all(e.path())?;
+            crate::system_update::remove_state(&cache.join(format!("{d}.verified")))?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

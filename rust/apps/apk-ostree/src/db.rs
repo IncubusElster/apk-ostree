@@ -33,14 +33,37 @@ pub fn parse_inventory(raw: &str) -> Result<BTreeMap<String, String>> {
         let field = |prefix| record.lines().find_map(|s| s.strip_prefix(prefix));
         let name = field("P:").ok_or("missing APK package name")?;
         let version = field("V:").ok_or("missing APK package version")?;
+        let arch = field("A:").ok_or("missing APK architecture")?;
+        let hash = field("C:").ok_or("missing APK identity")?;
+        if [version, arch, hash]
+            .iter()
+            .any(|v| v.is_empty() || v.contains(char::is_whitespace))
+        {
+            return Err("invalid APK identity".into());
+        }
         if packages
-            .insert(name.to_owned(), version.to_owned())
+            .insert(name.to_owned(), format!("{version} {arch} {hash}"))
             .is_some()
         {
             return Err("duplicate installed APK".into());
         }
     }
     Ok(packages)
+}
+
+pub fn artifact_digest(path: &std::path::Path) -> Result<String> {
+    let result = Command::new("/usr/bin/sha256sum").arg(path).output()?;
+    let hash = std::str::from_utf8(&result.stdout)?
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    if !result.status.success() || !checksum(hash) {
+        return Err("cannot hash APK artifact".into());
+    }
+    Ok(hash.into())
+}
+pub fn version_of(identity: &str) -> &str {
+    identity.split_whitespace().next().unwrap_or_default()
 }
 
 pub type Diff = BTreeMap<String, (Option<String>, Option<String>)>;
@@ -84,7 +107,9 @@ pub fn revision(s: &str) -> Result<String> {
     let st = read_status()?;
     if s == "available" || s == "prepared" {
         return if s == "available" {
-            st.available.map(|u| u.checksum)
+            return Err(
+                "available is an update plan, use upgrade --preview or db diff available".into(),
+            );
         } else {
             st.prepared.map(|p| p.commit)
         }
@@ -111,7 +136,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         let mut terms = Vec::new();
         let mut iter = args.iter();
         while let Some(term) = iter.next() {
-            let (name, inline) = term
+            let (name, _inline) = term
                 .split_once('=')
                 .map_or((term.as_str(), None), |(k, v)| (k, Some(v)));
             match name {
@@ -120,28 +145,9 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
                     terms.extend(iter);
                     break;
                 }
-                "--disablerepo" | "--enablerepo" | "--releasever" | "--install" | "--uninstall"
-                    if cmd == "search" =>
-                {
-                    inline
-                        .or_else(|| iter.next().map(String::as_str))
-                        .ok_or("missing search option value")?;
+                _ if name.starts_with('-') => {
+                    return Err(format!("unsupported {cmd} option: {term}").into())
                 }
-                "--allow-inactive"
-                | "--apply-live"
-                | "-A"
-                | "--assumeyes"
-                | "-y"
-                | "--download-only"
-                | "--dry-run"
-                | "-n"
-                | "--force-replacefiles"
-                | "--idempotent"
-                | "--lock-finalization"
-                | "--reboot"
-                | "-r"
-                | "--unchanged-exit-77"
-                    if cmd == "search" && inline.is_none() => {}
                 _ => terms.push(term),
             }
         }
@@ -158,9 +164,7 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         {
             apk.arg("--no-network");
         }
-        if cmd == "search" && !json {
-            apk.args(["search", "--"]);
-        } else {
+        {
             apk.args([
                 "query",
                 "--all-matches",
@@ -273,6 +277,25 @@ pub fn run(cmd: &str, args: &[String]) -> Result<()> {
         }
         Ok(rev)
     };
+    if action == "diff"
+        && repository == SYSTEM_REPO
+        && matches!(revs.as_slice(), ["available"] | ["default", "available"])
+    {
+        let update = read_status()?.available.ok_or("no available update")?;
+        if !matches!(update.state.as_str(), "planned" | "downloaded")
+            || base
+            || advisories
+            || changelogs
+        {
+            return Err("exact diff requires upgrade --preview or a composed deployment".into());
+        }
+        if form == "json" {
+            println!("{}", serde_json::to_string(&update.packages)?)
+        } else {
+            print_diff(&update.packages)
+        }
+        return Ok(());
+    }
     if action == "diff" {
         let (a, b) = match revs.as_slice() {
             [] if crate::cli::offline() => ("reserve", "default"),

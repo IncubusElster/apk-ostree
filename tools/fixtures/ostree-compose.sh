@@ -51,6 +51,18 @@ ostree cat --repo=repo build /usr/lib/apk/db/installed | grep '^P:jq$'
 sed 's/"base":"base"/"lock":"build\/packages.lock.json","base":"base"/' treefile.json > locked.json
 "$client" compose tree locked.json repo locked
 cmp build/packages.lock.json locked/packages.lock.json
+python3 - <<'LOCK'
+import json
+path = "build/packages.lock.json"
+lock = json.load(open(path))
+assert lock["archives"]["jq"]
+lock["archives"]["jq"] = "0" * 64
+with open(path, "w") as dest:
+    json.dump(lock, dest)
+LOCK
+if "$client" compose install locked.json repo tampered >failed.log 2>&1; then exit 1; fi
+grep -F 'artifact digest differs' failed.log
+cp locked/packages.lock.json build/packages.lock.json
 "$client" compose extensions treefile.json repo tools extension
 test -s extension/extension.lock.json
 "$client" compose extensions treefile.json repo tools extension --touch-if-changed extension-stamp
@@ -75,9 +87,12 @@ conditional-include:
       add-commit-metadata:
         test.stream: "${stream}"
 arch-include:
+  aarch64:
+    add-commit-metadata:
+      test.arch: "aarch64"
   x86_64:
     add-commit-metadata:
-      test.arch: "${basearch}"
+      test.arch: "x86_64"
 CFG
 printf 'arch: %s\n' "$(apk --print-arch)" >>variant.yaml
 "$client" compose tree variant.yaml repo variant

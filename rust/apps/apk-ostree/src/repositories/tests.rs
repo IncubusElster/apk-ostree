@@ -11,3 +11,12 @@ fn migrate_only_managed_urls_preserving_custom_entries_and_comments() {
     assert_eq!(managed_for_release(&new, "3.24.4-rc13"), repos);
     assert_eq!(managed_for_release(repos, "test"), repos);
 }
+
+#[test]
+fn disabled_tagged_entries_follow_release_without_activation() {
+    let config = "# apk-ostree disabled: @testing https://cdn.alpinelinux.org/v3.24/main # keep\n";
+    assert_eq!(
+        super::managed_for_release(config, "3.25.1-r3"),
+        config.replace("v3.24", "v3.25")
+    );
+}

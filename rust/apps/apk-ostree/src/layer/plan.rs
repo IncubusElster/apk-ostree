@@ -20,6 +20,7 @@ impl Requests {
         cached: bool,
         download: bool,
     ) -> Result<db::Diff> {
+        self.validate()?;
         if self.empty() {
             return db::diff(deployed, base);
         }
@@ -86,6 +87,56 @@ impl Requests {
             .into());
         }
         let selections = apply_plan(&mut expected, std::str::from_utf8(&out.stdout)?)?;
+        let mut wanted = BTreeMap::new();
+        for (tagged, version) in &selections {
+            let name = tagged.split('@').next().unwrap();
+            let local = self
+                .packages
+                .get(name)
+                .or_else(|| self.replacements.get(name))
+                .and_then(|s| s.strip_prefix("file:"));
+            if let Some(hash) = local {
+                let index = root.join("local.tar.gz");
+                if !Command::new("/sbin/apk")
+                    .args(["index", "-q", "--no-warnings", "-o"])
+                    .arg(&index)
+                    .arg(store()?.join(format!("{hash}.apk")))
+                    .status()?
+                    .success()
+                {
+                    return Err("invalid local APK identity".into());
+                }
+                let mut single = BTreeMap::from([(name, (version.as_str(), BTreeSet::new()))]);
+                index_identities(&index, &mut single)?;
+                expected.insert(
+                    name.into(),
+                    single
+                        .remove(name)
+                        .unwrap()
+                        .1
+                        .pop_first()
+                        .ok_or("missing local APK identity")?,
+                );
+            } else {
+                wanted.insert(name, (version.as_str(), BTreeSet::new()));
+            }
+        }
+        if !wanted.is_empty() {
+            for file in fs::read_dir(cache)? {
+                let file = file?;
+                if file.file_name().to_string_lossy().starts_with("APKINDEX.") {
+                    index_identities(&file.path(), &mut wanted)?;
+                }
+            }
+            for (name, (version, mut ids)) in wanted {
+                if ids.len() != 1 {
+                    return Err(
+                        format!("ambiguous or missing APK identity for {name}={version}").into(),
+                    );
+                }
+                expected.insert(name.into(), ids.pop_first().unwrap());
+            }
+        }
         if download {
             let local: BTreeSet<_> = self
                 .packages
@@ -146,4 +197,47 @@ fn apply_plan(
         }
     }
     Ok(fetch)
+}
+
+// Stream signed APK indexes already selected by apk-tools. Never unpack
+// repository files into a writable checkout for a metadata-only check.
+fn index_identities(
+    path: &std::path::Path,
+    wanted: &mut BTreeMap<&str, (&str, BTreeSet<String>)>,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new("tar")
+        .arg("-Oxzf")
+        .arg(path)
+        .arg("APKINDEX")
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut record = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line?;
+        if line.is_empty() {
+            if let Some(name) = record.lines().find_map(|l| l.strip_prefix("P:")) {
+                if let Some((version, ids)) = wanted.get_mut(name) {
+                    if record
+                        .lines()
+                        .any(|l| l.strip_prefix("V:") == Some(*version))
+                    {
+                        ids.insert(
+                            db::parse_inventory(&record)?
+                                .remove(name)
+                                .ok_or("invalid APK index record")?,
+                        );
+                    }
+                }
+            }
+            record.clear();
+        } else if matches!(line.get(..2), Some("C:" | "P:" | "V:" | "A:")) {
+            record.push_str(&line);
+            record.push('\n');
+        }
+    }
+    if !child.wait()?.success() {
+        return Err("cannot inspect APK index".into());
+    }
+    Ok(())
 }
