@@ -29,6 +29,8 @@ pub struct Release {
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default)]
+    previous: Option<crate::deployment::Identity>,
     fingerprint: String,
     digest: String,
     manifest: String,
@@ -344,11 +346,12 @@ impl Manifest {
         &self,
         source: &Source<'_>,
         revision: Option<&str>,
+        previous: &crate::deployment::Identity,
         inputs: impl Serialize,
         requests: &crate::layer::Requests,
         cached: bool,
     ) -> Result<()> {
-        let binding = sha256(&serde_json::to_vec(&inputs)?)?;
+        let binding = sha256(&serde_json::to_vec(&(previous, inputs))?)?;
         if cached {
             if self.binding.as_ref() != Some(&binding) {
                 return Err("cached transaction inputs or APK plan changed".into());
@@ -376,6 +379,7 @@ impl Manifest {
         crate::system_update::write_state(
             &Self::receipt(source, revision)?,
             &Receipt {
+                previous: Some(previous.clone()),
                 fingerprint: sha256(&fs::read(KEY)?)?,
                 digest: digest.into(),
                 manifest: std::str::from_utf8(&self.raw)?.into(),
@@ -391,7 +395,11 @@ impl Manifest {
 // The compressed transfer cache is disposable. Booted, rollback, live and
 // prepared trees have their own independent OSTree pins. Only an outstanding
 // download also needs the digest ref. Do not prune any other stateroot's pins.
-pub fn collect(cache: &Path, incoming: Option<&str>) -> Result<HashSet<String>> {
+pub fn collect(
+    cache: &Path,
+    incoming: Option<&str>,
+    prune: Option<&crate::deployment::Identity>,
+) -> Result<HashSet<String>> {
     let mut local = HashSet::new();
     if !cache.is_dir() {
         return Ok(local);
@@ -408,6 +416,17 @@ pub fn collect(cache: &Path, incoming: Option<&str>) -> Result<HashSet<String>> 
                 );
                 continue;
             };
+            if let Some(current) = prune {
+                // A receipt is replayable only from the exact original default.
+                if receipt
+                    .previous
+                    .as_ref()
+                    .is_none_or(|old| old.stateroot == current.stateroot && old != current)
+                {
+                    crate::system_update::remove_state(&path)?;
+                    continue;
+                }
+            }
             if let Some(path) = receipt.package_dir(cache)? {
                 plans.insert(path);
             }
@@ -436,7 +455,11 @@ pub fn collect(cache: &Path, incoming: Option<&str>) -> Result<HashSet<String>> 
         {
             fs::remove_dir_all(e.path())?;
         }
-        if checksum(d) && e.file_type()?.is_dir() && incoming != Some(d) {
+        if checksum(d)
+            && e.file_type()?.is_dir()
+            && incoming != Some(d)
+            && (incoming.is_some() || prune.is_some() || !retained.contains(d))
+        {
             // The verified OSTree ref is sufficient for offline activation.
             // Release compressed copies even for completed downloads.
             fs::remove_dir_all(e.path())?;

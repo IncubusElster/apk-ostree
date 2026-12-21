@@ -951,12 +951,8 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         manifest.seal(
             &source,
             revision,
-            (
-                &default.identity(),
-                &updated,
-                &plan,
-                crate::automation::config()?.recommends,
-            ),
+            &default.identity(),
+            (&updated, &plan, crate::automation::config()?.recommends),
             &updated,
             mode.cached,
         )?;

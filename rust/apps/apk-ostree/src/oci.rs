@@ -187,7 +187,12 @@ fn import_at(
         let digest = reference.rsplit('/').next().ok_or("invalid cache ref")?;
         let dir = cache.join(digest);
         if verified.is_some() {
-            registry::collect(cache, Some(digest))?;
+            progress::reuse(
+                cache,
+                &dir,
+                &manifest.as_ref().ok_or("missing registry manifest")?.1,
+            )?;
+            registry::collect(cache, Some(digest), None)?;
         }
         std::fs::create_dir_all(&dir)?;
         local = format!("oci:{}:release", dir.display());
@@ -195,7 +200,11 @@ fn import_at(
         let (digest, raw) = manifest.as_ref().ok_or("missing registry manifest")?;
         let progress = progress::Download::new(&dir, raw);
         if let Some(download) = &progress {
-            progress::check_capacity(&dir, download.total)?;
+            progress::preflight(
+                &dir,
+                Path::new(repo.trim_start_matches("--repo=")),
+                download,
+            )?;
         }
         let progress = progress.filter(|_| crate::events::enabled());
         let mut child = Command::new("/usr/bin/skopeo")
