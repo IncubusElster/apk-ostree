@@ -282,7 +282,7 @@ impl Service {
                 };
                 if let Some(k) = e["kind"]
                     .as_str()
-                    .filter(|k| matches!(*k, "phase" | "task" | "transfer" | "signature"))
+                    .filter(|k| matches!(*k, "phase" | "task" | "transfer" | "signature" | "check"))
                 {
                     if let Ok(mut map) = data.lock() {
                         if k == "phase" {

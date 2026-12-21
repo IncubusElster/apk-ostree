@@ -840,24 +840,44 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
             }
             let release = manifest.release;
             let same = release.commit == requests.base();
+            let mut layer_error = None;
             let plan = if !requests.empty() {
                 // For a new base the local plan is informative only. Exact
                 // reconciliation needs the new vendor database during preview.
-                requests.plan(requests.base(), &default.checksum, false, false)?
+                requests
+                    .plan(requests.base(), &default.checksum, mode.cached, false)
+                    .unwrap_or_else(|err| {
+                        eprintln!("Layer check failed: {err}");
+                        layer_error = Some(err.to_string());
+                        crate::db::Diff::new()
+                    })
             } else {
                 crate::db::Diff::new()
             };
+            crate::events::emit(
+                "check",
+                serde_json::json!({"base_available":!same,"version":release.version,"layer_error":layer_error,"packages":plan}),
+            );
             if upgrading && channel.is_none() {
                 crate::automation::record_update(&crate::automation::Update {
                     previous: default.checksum.clone(),
                     source: old_origin.clone(),
                     checksum: release.commit.clone(),
                     version: release.version.clone(),
-                    state: if same { "planned" } else { "metadata-only" }.into(),
+                    state: if same && layer_error.is_none() {
+                        "planned"
+                    } else {
+                        "metadata-only"
+                    }
+                    .into(),
+                    layer_error: layer_error.clone(),
                     packages: plan.clone(),
                 })?;
             }
             if same && refspec == old_origin && plan.is_empty() {
+                if let Some(error) = layer_error {
+                    return Err(format!("Base unchanged, layer check failed: {error}").into());
+                }
                 println!("Already default: {} {}", release.version, release.commit);
                 if mode.unchanged_exit || upgrading {
                     return Err(Unchanged.into());
@@ -925,10 +945,7 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
     }
     let changed = target != requests.base() || refspec != old_origin || updated != requests;
     let layered = !updated.empty();
-    let inspect = (mode.cached && registry.is_some())
-        || mode.preview
-        || mode.download
-        || (layered && (!changed || matches!(command, "upgrade" | "update")));
+    let inspect = (mode.cached && registry.is_some()) || mode.preview || mode.download || layered;
     if inspect && layered && !mode.cached && mode.preview {
         let source = Source::parse(refspec)?;
         if source.image.is_none() {
@@ -968,6 +985,7 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
             source: old_origin.clone(),
             checksum: target.clone(),
             version: release.clone(),
+            layer_error: None,
             state: if mode.download {
                 "downloaded"
             } else if mode.check && !layered {
@@ -1013,6 +1031,9 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         return Ok(());
     }
     let commit = updated.resolve_packages(&target, &release, mode.cached)?;
+    if layered && crate::db::diff(&default.checksum, &commit)? != plan {
+        return Err("composed APK database differs from approved package plan".into());
+    }
     if mode.stage {
         crate::prepared::stage_with_args(
             &commit,

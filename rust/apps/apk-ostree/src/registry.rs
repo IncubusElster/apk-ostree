@@ -351,7 +351,30 @@ impl Manifest {
         requests: &crate::layer::Requests,
         cached: bool,
     ) -> Result<()> {
-        let binding = sha256(&serde_json::to_vec(&(previous, inputs))?)?;
+        let mut artifacts = std::collections::BTreeMap::new();
+        if let Some(dir) = crate::db::transaction_cache() {
+            for e in fs::read_dir(dir)? {
+                let e = e?;
+                let name = e
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| "invalid APK file name")?;
+                if name.ends_with(".apk") || name.starts_with("APKINDEX.") {
+                    if !e.file_type()?.is_file() {
+                        return Err("redirected package artifact".into());
+                    }
+                    artifacts.insert(name, crate::db::artifact_digest(&e.path())?);
+                }
+            }
+        }
+        let repos = if !requests.empty() {
+            Some(crate::db::artifact_digest(Path::new(
+                "/etc/apk/repositories",
+            ))?)
+        } else {
+            None
+        };
+        let binding = sha256(&serde_json::to_vec(&(previous, inputs, repos, artifacts))?)?;
         if cached {
             if self.binding.as_ref() != Some(&binding) {
                 return Err("cached transaction inputs or APK plan changed".into());
