@@ -34,6 +34,8 @@ apk-ostree rollback
 
 Checks fetch registry metadata, signatures and any required APK indexes. For a different base, use `upgrade --preview` before `db diff available`. The client follows signed ancestors by digest when a history page reaches 64 entries. A completed download binds the offline request to the current deployment, key, package requests and plan. Keep the APK cache until activation. Installation rechecks the tag, copies by digest and verifies the embedded Ed25519 signature, ref binding, target, architecture, version and parent before publication. Local requests are recomposed against the new base and may need APK repositories. `deploy VERSION` selects an explicit historical release. `system-update` uses the same platform transaction. An explicit `rebase REMOTE:BRANCH` selects native signed OSTree. Registry failures never route to that remote.
 
+For local OSTree media (`file://`), the client checks object digests during import and verifies commit signatures. After replacing a damaged source, retry the update.
+
 The [compose fixture](tools/fixtures/ostree-compose.sh) and [KVM guest](tools/test-apk-ostree-kvm.py) require disposable Alpine environments. Install the matching boot helper before the KVM run. Source checks alone establish neither VM nor device acceptance.
 
 ## Package and boot checks
