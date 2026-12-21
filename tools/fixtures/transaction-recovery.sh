@@ -70,6 +70,8 @@ client() { chroot root /client "$@"; }
 state=root/var/lib/apk-ostree
 for n in 1 2 3; do
     version=3.25.1-rc$n
+    echo >>tree/usr/lib/apk-ostree/target.json
+    echo "$n" >tree/usr/lib/modules/1/revision
     printf 'ID=test\nVERSION_ID=%s\n' "$version" >tree/usr/lib/os-release
     rev=$("${repo[@]}" commit -b "$branch" -s "$version" --tree=dir=tree --add-metadata-string="version=$version" --add-metadata-string=org.alcairn.target=test --sign-type=ed25519 --sign-from-file=secret)
     if [[ $n != 3 ]]; then
@@ -78,7 +80,8 @@ for n in 1 2 3; do
         "${admin[@]}" deploy --os=test --origin-file="$dir/origin" --karg=quiet "$rev"
     fi
 done
-for file in prepared system-update; do
+client upgrade --check | grep -F "$rev"
+for file in prepared system-update stage-intent; do
     echo '{' > "$state/$file.json"
     client status --json >status.json
     client db list default --json-v2 >db.json

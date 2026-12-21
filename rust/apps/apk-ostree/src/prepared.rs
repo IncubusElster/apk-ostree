@@ -28,7 +28,30 @@ pub struct Prepared {
 }
 
 pub fn load() -> Result<Option<Prepared>> {
-    match fs::read(crate::cli::shared_var().join(FILE.trim_start_matches("/var/"))) {
+    read_entry(FILE)
+}
+
+const INTENT: &str = "/var/lib/apk-ostree/stage-intent.json";
+
+pub fn check_intent() -> Result<()> {
+    if let Some(intent) = read_entry(INTENT)? {
+        if load()?.is_some_and(|p| {
+            p.commit != intent.commit
+                || p.previous != intent.previous
+                || p.previous_serial != intent.previous_serial
+        }) {
+            return Err("prepared state conflicts with stage intent".into());
+        }
+        let name = reference();
+        if repo(&["refs", "--list", &name])?.lines().any(|r| r == name) {
+            check_pin(&intent)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_entry(path: &str) -> Result<Option<Prepared>> {
+    match fs::read(crate::cli::shared_var().join(path.trim_start_matches("/var/"))) {
         Ok(data) => {
             let p: Prepared = serde_json::from_slice(&data)?;
             if !crate::transaction::checksum(&p.commit)
@@ -121,6 +144,20 @@ pub fn finish(default: &Deployment, cancel: bool, shutdown: bool) -> Result<()> 
             return Err("prepared deployment does not match its pinned commit".into());
         }
         if let Some(kargs) = pending.kargs {
+            if pending.base.is_some()
+                || !crate::deployment::read_status()?
+                    .deployments
+                    .iter()
+                    .any(|d| {
+                        d.stateroot == crate::cli::stateroot()
+                            && d.checksum == pending.commit
+                            && crate::transaction::origin(d).ok().as_ref() == Some(&pending.source)
+                    })
+            {
+                return Err(
+                    "staged kernel arguments no longer match an installed deployment".into(),
+                );
+            }
             crate::transaction::publish_with_args(
                 &pending.commit,
                 &pending.version,
@@ -180,6 +217,7 @@ fn reference() -> String {
 // The synced JSON is authoritative. A stage interrupted before its rename
 // leaves only a private pin, never a deployment to finalize on shutdown.
 pub fn reconcile() -> Result<()> {
+    check_intent()?;
     let name = reference();
     let current = repo(&["refs", "--list", &name])?.lines().any(|r| r == name);
     if let Some(p) = load()? {
@@ -195,5 +233,5 @@ pub fn reconcile() -> Result<()> {
     } else if current {
         repo(&["refs", "--delete", &name])?;
     }
-    crate::system_update::remove_state(Path::new("/var/lib/apk-ostree/stage-intent.json"))
+    crate::system_update::remove_state(Path::new(INTENT))
 }

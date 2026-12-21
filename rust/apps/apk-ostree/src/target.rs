@@ -98,9 +98,10 @@ impl Target {
     // The descriptor and the APK architecture are files in the signed tree.
     // A branch binding alone cannot establish hardware compatibility.
     pub fn validate(&self, repo: &str, commit: &str) -> Result<()> {
-        let next =
-            from_commit(repo, commit)?.ok_or("incompatible release: no target descriptor")?;
+        // Native checks pull only the signed files. Listing /usr/lib also
+        // opens unrelated child dirtrees which can legitimately be absent.
         let read = |path: &str| crate::backend::at(repo, &["cat", commit, path]);
+        let next = Self::parse(read("/usr/lib/apk-ostree/target.json")?.as_bytes())?;
         if self.name != next.name
             || self.os_id != next.os_id
             || self.board != next.board

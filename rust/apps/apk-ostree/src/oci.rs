@@ -170,7 +170,15 @@ fn import_at(
     } else {
         None
     };
-    let temp = tempfile::tempdir_in(cache)?;
+    // A killed worker cannot run TempDir::drop. The next locked import
+    // reaps only scratch directories in this private namespace.
+    if verified.is_some() {
+        registry::reap_imports(cache)?;
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("import-")
+        .rand_bytes(16)
+        .tempdir_in(cache)?;
     let dest = temp.path().join("repo");
     let destarg = format!("--repo={}", dest.display());
     ostree(&[&destarg, "init", "--mode=bare"])?;

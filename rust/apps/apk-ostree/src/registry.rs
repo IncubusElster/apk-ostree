@@ -478,6 +478,22 @@ impl Manifest {
     }
 }
 
+pub(super) fn reap_imports(cache: &Path) -> Result<()> {
+    for entry in fs::read_dir(cache)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.strip_prefix("import-"))
+            .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+            && entry.file_type()?.is_dir()
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 // The compressed transfer cache is disposable. Booted, rollback, live and
 // prepared trees have their own independent OSTree pins. Only an outstanding
 // download also needs the digest ref. Do not prune any other stateroot's pins.
@@ -489,6 +505,9 @@ pub fn collect(
     let mut local = HashSet::new();
     if !cache.is_dir() {
         return Ok(local);
+    }
+    if prune.is_some() {
+        reap_imports(cache)?;
     }
     let mut retained = HashSet::new();
     let mut plans = HashSet::new();

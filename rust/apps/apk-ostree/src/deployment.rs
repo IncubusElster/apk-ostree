@@ -347,6 +347,11 @@ pub fn read_status() -> Result<Status> {
             None
         });
     }
+    if let Err(e) = crate::prepared::check_intent() {
+        status
+            .recovery_diagnostics
+            .push(format!("stage-intent.json: {e}"));
+    }
     match crate::prepared::load() {
         Ok(p) => {
             if let Some(item) = &p {
