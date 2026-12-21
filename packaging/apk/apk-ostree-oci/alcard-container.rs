@@ -16,9 +16,11 @@ fn pull(args: &[String]) -> anyhow::Result<()> {
     options.insert("n-network-retries", 0u32);
     options.insert("low-speed-limit-bytes", 1u32);
     options.insert("low-speed-time-seconds", 20u32);
+    // Local media must be checked before objects enter the destination repo.
+    let mut flags = ostree::RepoPullFlags::UNTRUSTED;
     match mode.as_str() {
         "commit" | "metadata" => {
-            options.insert("flags", ostree::RepoPullFlags::COMMIT_ONLY.bits() as i32);
+            flags |= ostree::RepoPullFlags::COMMIT_ONLY;
             if mode == "metadata" {
                 options.insert("depth", -1i32);
             }
@@ -37,6 +39,7 @@ fn pull(args: &[String]) -> anyhow::Result<()> {
         "all" => (),
         _ => anyhow::bail!("invalid pull mode"),
     }
+    options.insert("flags", flags.bits() as i32);
     let progress = ostree::AsyncProgress::new();
     let start = std::time::Instant::now();
     let report = move |p: &ostree::AsyncProgress| {
@@ -73,7 +76,7 @@ fn pull(args: &[String]) -> anyhow::Result<()> {
 fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|s| s == "alcard-capabilities") {
-        println!("pull-progress bounded-pull-progress commit-pull-progress");
+        println!("pull-progress bounded-pull-progress commit-pull-progress verified-pull-progress");
         return Ok(());
     }
     if args.get(1).is_some_and(|s| s == "pull-progress") {
