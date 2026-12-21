@@ -373,6 +373,7 @@ case "$n" in
         apk info --exists oniguruma
         apk-ostree apply-live --reset
         if apk info --exists oniguruma; then exit 1; fi
+        apk-ostree install --dry-run /var/seed1.apk | grep "guest-seed - -> 1-r0 x86_64 Q1"
         apk-ostree install /var/seed1.apk
         test ! -e /var/lib/guest/config ;;
     3)

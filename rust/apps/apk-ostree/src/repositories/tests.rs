@@ -20,3 +20,16 @@ fn disabled_tagged_entries_follow_release_without_activation() {
         config.replace("v3.24", "v3.25")
     );
 }
+
+#[test]
+fn file_repositories_are_not_copied_to_the_apk_network_cache() {
+    let config="/var/repo\n@old file:///var/archive\n# apk-ostree disabled: /var/off\nhttps://example.com/main\n";
+    let actual = super::local_indexes(config, "aarch64").collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            std::path::Path::new("/var/repo/aarch64/APKINDEX.tar.gz"),
+            std::path::Path::new("/var/archive/aarch64/APKINDEX.tar.gz")
+        ]
+    );
+}

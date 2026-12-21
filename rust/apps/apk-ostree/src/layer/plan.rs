@@ -96,11 +96,16 @@ impl Requests {
                 .or_else(|| self.replacements.get(name))
                 .and_then(|s| s.strip_prefix("file:"));
             if let Some(hash) = local {
+                let file = store()?.join(format!("{hash}.apk"));
+                if let Some(identity) = adb_identity(&file, name, version)? {
+                    expected.insert(name.into(), identity);
+                    continue;
+                }
                 let index = root.join("local.tar.gz");
                 if !Command::new("/sbin/apk")
                     .args(["index", "-q", "--no-warnings", "-o"])
                     .arg(&index)
-                    .arg(store()?.join(format!("{hash}.apk")))
+                    .arg(&file)
                     .status()?
                     .success()
                 {
@@ -126,6 +131,17 @@ impl Requests {
                 let file = file?;
                 if file.file_name().to_string_lossy().starts_with("APKINDEX.") {
                     index_identities(&file.path(), &mut wanted)?;
+                }
+            }
+            let arch = fs::read_to_string(root.join("etc/apk/arch"))?;
+            if !crate::transaction::component(arch.trim()) {
+                return Err("invalid APK architecture".into());
+            }
+            for index in
+                crate::repositories::local_indexes(&fs::read_to_string(&repos)?, arch.trim())
+            {
+                if index.is_file() {
+                    index_identities(&index, &mut wanted)?;
                 }
             }
             for (name, (version, mut ids)) in wanted {
@@ -240,4 +256,49 @@ fn index_identities(
         return Err("cannot inspect APK index".into());
     }
     Ok(())
+}
+
+// apk index only accepts v2 archives. Use the v3 package's own identity,
+// not the SHA256 of the entire archive reported by mkndx.
+fn adb_identity(path: &std::path::Path, name: &str, version: &str) -> Result<Option<String>> {
+    use std::io::{Read, Write};
+    let mut magic = [0; 3];
+    fs::File::open(path)?.read_exact(&mut magic)?;
+    if &magic != b"ADB" {
+        return Ok(None);
+    }
+    let out = Command::new("/sbin/apk")
+        .args(["adbdump", "--format", "json"])
+        .arg(path)
+        .output()?;
+    if !out.status.success() {
+        return Err("cannot read APK v3 metadata".into());
+    }
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let info = &data["info"];
+    if info["name"] != name || info["version"] != version {
+        return Err("APK solver selected a different local package".into());
+    }
+    let arch = info["arch"].as_str().ok_or("missing local architecture")?;
+    let hash = info["hashes"]
+        .as_str()
+        .filter(|h| h.len() == 40 && h.is_ascii())
+        .ok_or("unsupported APK identity")?;
+    let bytes = (0..hash.len())
+        .step_by(2)
+        .map(|n| u8::from_str_radix(&hash[n..n + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut child = Command::new("/usr/bin/base64")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(&bytes)?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Err("cannot encode APK identity".into());
+    }
+    Ok(Some(format!(
+        "{version} {arch} Q1{}",
+        std::str::from_utf8(&out.stdout)?.trim()
+    )))
 }

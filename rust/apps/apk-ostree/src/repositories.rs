@@ -98,6 +98,25 @@ pub fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// apk-tools reads file repositories directly, without a cached APKINDEX.
+pub fn local_indexes(config: &str, arch: &str) -> impl Iterator<Item = std::path::PathBuf> {
+    config
+        .lines()
+        .filter_map(|line| {
+            let e = entry(line, 0)?;
+            if !e.enabled {
+                return None;
+            }
+            let mut fields = e.repository.split_whitespace();
+            let url = fields.find(|s| !s.starts_with('@'))?;
+            let path = Path::new(url.strip_prefix("file://").unwrap_or(url));
+            path.is_absolute()
+                .then(|| path.join(arch).join("APKINDEX.tar.gz"))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
 /// Release-layer solvers run on the old host before the target deployment boots.
 pub fn for_release(release: &str, work: &Path) -> Result<std::path::PathBuf> {
     let original = fs::read_to_string(FILE)?;
