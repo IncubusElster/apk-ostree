@@ -53,29 +53,8 @@ fn state(helper: Option<&Path>) -> Result<Option<serde_json::Value>> {
 
 const BINDING: &str = "/var/lib/apk-ostree/platform-trial.json";
 
-fn validate_trial(s: &serde_json::Value, commit: &str, bundle: &str) -> Result<()> {
-    if let Some(receipt) = s["system_trial"].as_str() {
-        let fields = receipt.split_whitespace().collect::<Vec<_>>();
-        if fields.len() != 4
-            || fields[0] != commit
-            || fields[1] != bundle
-            || s["fat"]["trial"] != fields[2]
-            || s["tryboot_armed"] != true
-        {
-            return Err("platform trial does not match signed boot bundle or firmware flag".into());
-        }
-    } else if s["tryboot_armed"] != false || !s["fat"]["trial"].is_null() {
-        return Err("unverified platform trial state".into());
-    }
-    Ok(())
-}
-
 fn publish_ready(ready: &Ready) -> Result<()> {
-    if ready
-        .platform
-        .as_ref()
-        .is_some_and(|s| s["system_trial"].is_string())
-    {
+    if ready.platform.is_some() {
         write_state(Path::new(BINDING), ready)?;
     }
     write_state(Path::new(READY), ready)
@@ -147,6 +126,7 @@ fn abort(intent: &Intent) -> Result<()> {
 // The libostree BLS swap is the commit point. A killed process may leave
 // either inventory on disk, including after a helper reports an I/O error.
 pub fn recover() -> Result<()> {
+    let _gate = crate::active::publication_guard()?;
     let Some(intent) = pending()? else {
         return Ok(());
     };
@@ -216,6 +196,7 @@ pub fn apply(
     source: &str,
     publish: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    let _gate = crate::active::publication_guard()?;
     invalidate()?;
     let helper = adapter()?;
     if current()? != previous.identity() {
@@ -252,16 +233,14 @@ pub fn apply(
             }
         }
         let platform = state(helper)?;
-        if let Some(status) = &platform {
-            if status.get("tryboot_armed").is_some() || status.get("system_trial").is_some() {
-                let manifest =
-                    crate::backend::repo(&["cat", base, "/usr/share/alcard/bootctl/bundle"])?;
-                let bundle = manifest
-                    .lines()
-                    .nth(1)
-                    .filter(|v| crate::transaction::checksum(v))
-                    .ok_or("missing signed bundle digest")?;
-                validate_trial(status, commit, bundle)?;
+        if let Some(h) = helper {
+            if Command::new(h).arg("abi-version").output()?.stdout == b"3\n" {
+                let check = Command::new(h).args(["verify", base, commit]).output()?;
+                if !check.status.success()
+                    || Some(serde_json::from_slice(&check.stdout)?) != platform
+                {
+                    return Err("platform trial readback failed or changed".into());
+                }
             }
         }
         intent.prepared = Some(Ready {

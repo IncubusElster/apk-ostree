@@ -191,26 +191,24 @@ impl Manifest {
         let (keys, _) = trust(Path::new(TRUST), expected.is_some())?;
         let mut failure = None;
         for key in keys {
-            let verification = Command::new("/usr/bin/cosign")
-                .env("GOMAXPROCS", "1")
-                .env("GOMEMLIMIT", "48MiB")
-                .args(["verify", "--key"])
-                .arg(key)
-                .args(["--insecure-ignore-tlog", reference])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .output()?;
-            if verification.status.success() {
+            let verification = crate::bounded::run(
+                Command::new("/usr/bin/cosign")
+                    .env("GOMAXPROCS", "1")
+                    .env("GOMEMLIMIT", "48MiB")
+                    .args(["verify", "--key"])
+                    .arg(key)
+                    .args(["--insecure-ignore-tlog", reference])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null()),
+                std::time::Duration::from_secs(90),
+                || {},
+            )?
+            .0;
+            if verification.success() {
                 failure = None;
                 break;
             }
-            failure = Some(
-                String::from_utf8_lossy(&verification.stderr)
-                    .lines()
-                    .last()
-                    .unwrap_or("unknown error")
-                    .to_owned(),
-            );
+            failure = Some(verification.to_string());
         }
         if let Some(error) = failure {
             return Err(format!("Cosign verification failed: {error}").into());
@@ -333,11 +331,13 @@ impl Manifest {
         )))
     }
 
-    pub fn print_releases(&self) -> Result<()> {
+    pub fn print_releases(&self, source: &str) -> Result<()> {
         let releases: Vec<_> = std::iter::once(&self.release)
             .chain(&self.history)
             .filter(|r| r.digest.is_some())
             .collect();
+        let dir = crate::layer::store()?;
+        crate::system_update::write_state(&dir.join("releases.json"), &(source, &releases))?;
         println!("{}", serde_json::to_string(&releases)?);
         Ok(())
     }

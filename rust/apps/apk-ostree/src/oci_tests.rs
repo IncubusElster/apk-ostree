@@ -118,3 +118,20 @@ fn reuse_only_authenticated_matching_blobs_across_manifests() {
     assert_eq!(super::progress::budget(10, 100), 410);
     assert_eq!(super::progress::budget(10, u64::MAX), u64::MAX);
 }
+
+#[test]
+fn bounded_helper_terminates_a_hung_group() {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+    let now = Instant::now();
+    let err = crate::bounded::run(
+        Command::new("/bin/sh").args(["-c", "sleep 20 & wait"]),
+        Duration::from_millis(150),
+        || {},
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("timed out"));
+    assert!(now.elapsed() < Duration::from_secs(4));
+}

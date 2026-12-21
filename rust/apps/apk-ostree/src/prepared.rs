@@ -166,6 +166,13 @@ pub fn finish(default: &Deployment, cancel: bool, shutdown: bool) -> Result<()> 
     Ok(())
 }
 
+pub fn check_pin(p: &Prepared) -> Result<()> {
+    if repo(&["rev-parse", &reference()])? != p.commit {
+        return Err("prepared.json conflicts with the pinned commit".into());
+    }
+    Ok(())
+}
+
 fn reference() -> String {
     format!("apk-ostree/prepared-roots/{}", crate::cli::stateroot())
 }

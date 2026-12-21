@@ -584,12 +584,13 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
                         "--allow-missing-checksum" | "--allow-unlocked" | "--reboot" | "--shutdown"
                     )
             }) => {}
+        ("cancel", 1) if checksum(args[0]) => (),
         ("cancel" | "finalize-deployment", 0) | ("cleanup", _) => (),
         ("rollback", 0) => (),
         ("rollback", 1) if matches!(args[0], "--reboot" | "-r") => (),
         _ => return Err(USAGE.into()),
     }
-    if command == "cancel" && crate::active::cancel()? {
+    if command == "cancel" && args.is_empty() && crate::active::cancel()? {
         println!("Requested transaction cancellation");
         return Ok(());
     }
@@ -623,6 +624,15 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
         return Err("expected the Alcard stateroot".into());
     }
     if command == "cancel" {
+        if let Some(expected) = args.first() {
+            if status
+                .prepared
+                .as_ref()
+                .is_none_or(|p| p.commit != *expected)
+            {
+                return Err("prepared deployment checksum mismatch".into());
+            }
+        }
         crate::system_update::invalidate()?;
     }
     if command == "cancel" || command == "finalize-deployment" {
@@ -833,7 +843,7 @@ pub fn run(command: &str, args: &[String]) -> Result<()> {
             releases,
         )?;
         if releases {
-            return manifest.print_releases();
+            return manifest.print_releases(refspec);
         }
         if (upgrading && !mode.allow_downgrade) || mode.forbid_older || channel.is_some() {
             let old = Source::parse(&old_origin)?;

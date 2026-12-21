@@ -48,8 +48,12 @@ cat >root/usr/libexec/apk-ostree/platform-boot <<'MOCK'
 case $1 in
 applicable) exit 0 ;;
 abi-version) echo 2 ;;
-transaction-status) echo '{}' ;;
-prepare) echo "$3" >/run/test-trial; test ! -f /run/fail ;;
+transaction-status)
+    if test -f /run/test-trial && test -f /run/kill-after; then
+        if test -f /run/armed; then kill -KILL "$PPID"; else touch /run/armed; fi
+    fi
+    echo '{}' ;;
+prepare) echo "$3" >/run/test-trial; if test -f /run/kill-before; then kill -KILL "$PPID"; fi; test ! -f /run/fail ;;
 abort) rm -f /run/test-trial ;;
 *) exit 2 ;;
 esac
@@ -77,17 +81,33 @@ done
 for file in prepared system-update; do
     echo '{' > "$state/$file.json"
     client status --json >status.json
+    client db list default --json-v2 >db.json
+    python3 -c 'import json; d=json.load(open("db.json")); assert d["schema_version"]==2 and d["packages"]["test"]["checksum"]=="Q1abc"'
     python3 -c 'import json; s=json.load(open("status.json"));assert s["recovery_required"] and len(s["deployments"])==2'
     if client cleanup --base; then exit 1; fi
     client rollback
     grep -qx '{' "$state/$file.json"
     rm "$state/$file.json"
 done
+for phase in before after; do
+    touch "root/run/kill-$phase"
+    if client upgrade; then exit 1; else test "$?" = 137; fi
+    rm "root/run/kill-$phase"
+    test -s "$state/system-update.json"
+    client cancel
+    test ! -f root/run/test-trial
+    test ! -f "$state/system-update.json"
+    if [[ $phase == after ]]; then client rollback; fi
+done
 touch root/run/fail
 if client upgrade >err 2>&1; then exit 1; fi
 grep -q 'platform boot preparation failed' err
 client system-update --lock-finalization
 test ! -e root/run/test-trial
+if client cancel "$(printf '%064d' 0)"; then exit 1; fi
+test -s "$state/prepared.json"
+client cancel "$rev"
+client system-update --lock-finalization
 if client finalize-deployment "$rev" >err 2>&1; then exit 1; fi
 grep -q 'platform boot preparation failed' err
 test -f "$state/prepared.json"
