@@ -288,7 +288,7 @@ fn adb_identity(path: &std::path::Path, name: &str, version: &str) -> Result<Opt
         .step_by(2)
         .map(|n| u8::from_str_radix(&hash[n..n + 2], 16))
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let mut child = Command::new("/usr/bin/base64")
+    let mut child = Command::new("/bin/base64")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()?;
